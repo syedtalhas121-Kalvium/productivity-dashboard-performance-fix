@@ -1,46 +1,28 @@
 const Task = require('../models/Task');
-const Note = require('../models/Note');
 
 // @desc    Get all tasks
 // @route   GET /api/tasks
 const getTasks = async (req, res) => {
   try {
-    // BUG: Missing validation for req.query.status
-    // If not passed, it searches for status: undefined
-    let filter = {};
+    const filter = {};
     if (req.query.status && req.query.status !== 'All') {
       filter.status = req.query.status.toLowerCase();
     }
-    
-    // Performance bug: Not using indexing or projections properly
-    const tasks = await Task.find(filter);
 
-    if (!tasks || tasks.length === 0) {
-      // BUG: Wrong HTTP status code. Should be 200 with empty array
-      return res.status(404).json({ message: 'No tasks found' });
-    }
+    // The task list only needs task fields. Notes are available through their
+    // dedicated endpoint, avoiding an N+1 query and oversized dashboard payload.
+    const tasks = await Task.find(filter)
+      .select('_id title description status createdAt updatedAt')
+      .sort({ createdAt: -1 })
+      .lean();
 
-    // Performance BUG: N+1 query problem + Large Payload
-    const tasksWithNotes = [];
-    for (let task of tasks) {
-      const notes = await Note.find({ taskId: task._id });
-      // Sending full notes history for every task on the dashboard
-      tasksWithNotes.push({
-        ...task._doc,
-        // intentionally large nested payload
-        notesHistory: notes
-      });
-    }
-
-    // API structure bug: Doesn't return { data: ... } or just raw array
-    // returns nested object which frontend parsing might get confused by if not careful
     res.status(200).json({
       success: true,
-      count: tasksWithNotes.length,
-      tasks: tasksWithNotes
+      count: tasks.length,
+      tasks
     });
   } catch (error) {
-    res.status(500).json({ message: 'Server Error' });
+    res.status(500).json({ success: false, message: 'Server Error' });
   }
 };
 
@@ -48,23 +30,20 @@ const getTasks = async (req, res) => {
 // @route   POST /api/tasks
 const createTask = async (req, res) => {
   try {
-    const { title, description } = req.body;
-    
-    // BUG: No input validation
-    
-    const task = new Task({
-      title,
-      description
-    });
+    const title = typeof req.body.title === 'string' ? req.body.title.trim() : '';
+    const description = typeof req.body.description === 'string' ? req.body.description.trim() : '';
 
-    // BUG: missing await on save! Race condition + silent failure if DB offline
-    task.save();
+    if (!title) {
+      return res.status(400).json({ success: false, message: 'Task title is required' });
+    }
 
-    // BUG: Wrong HTTP status code for creation (200 instead of 201)
-    res.status(200).json(task);
+    const task = await Task.create({ title, description });
+    res.status(201).json(task);
   } catch (err) {
-    // BUG: Improper error handling - returning 200 on error
-    res.status(200).json({ success: true, message: err.message });
+    if (err.code === 11000) {
+      return res.status(409).json({ success: false, message: 'A task with this title already exists' });
+    }
+    res.status(400).json({ success: false, message: err.message });
   }
 };
 
@@ -74,19 +53,23 @@ const updateTask = async (req, res) => {
   try {
     const task = await Task.findById(req.params.id);
     if (!task) {
-      return res.status(404).json({ message: 'Task not found' });
+      return res.status(404).json({ success: false, message: 'Task not found' });
     }
 
-    // BUG: Incorrect route logic. This modifies memory but doesn't save to DB
-    task.status = req.body.status || task.status;
-    task.title = req.body.title || task.title;
+    if (typeof req.body.status !== 'undefined') task.status = req.body.status;
+    if (typeof req.body.title === 'string') task.title = req.body.title.trim();
+    if (typeof req.body.description === 'string') task.description = req.body.description.trim();
 
-    // missing await task.save();
-    
-    // We send back the "updated" task in memory, fooling the frontend!
+    await task.save();
     res.status(200).json(task);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    if (error.code === 11000) {
+      return res.status(409).json({ success: false, message: 'A task with this title already exists' });
+    }
+    if (error.name === 'ValidationError') {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    res.status(500).json({ success: false, message: error.message });
   }
 };
 
@@ -94,20 +77,14 @@ const updateTask = async (req, res) => {
 // @route   DELETE /api/tasks/:id
 const deleteTask = async (req, res) => {
   try {
-    const task = await Task.findById(req.params.id);
-    
+    const task = await Task.findByIdAndDelete(req.params.id);
     if (!task) {
-      return res.status(404).json({ message: 'Task not found' });
+      return res.status(404).json({ success: false, message: 'Task not found' });
     }
 
-    // Does actually delete here, but...
-    await Task.findByIdAndDelete(req.params.id);
-    
-    // BUG: Sending 204 (No Content) but with a JSON body 
-    // This will cause the browser's fetch API to throw a syntax error when parsing JSON
-    res.status(204).json({ id: req.params.id, message: 'Deleted successfully' });
+    res.status(200).json({ success: true, id: req.params.id, message: 'Deleted successfully' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ success: false, message: error.message });
   }
 };
 

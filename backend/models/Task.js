@@ -4,20 +4,21 @@ const taskSchema = mongoose.Schema({
   title: {
     type: String,
     required: true,
-    // BUG: Missing unique constraint causes duplicates
+    unique: true,
+    trim: true,
   },
   description: {
     type: String,
+    trim: true,
   },
   status: {
     type: String,
+    enum: ['pending', 'completed'],
     default: 'pending',
-    // BUG: No enum validation, can be set to anything
+    index: true,
   },
 }, {
   timestamps: true
 });
-
-// BUG: Missing indexing for frequently queried fields like status
 
 module.exports = mongoose.model('Task', taskSchema);

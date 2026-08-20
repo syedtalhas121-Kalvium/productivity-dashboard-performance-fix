@@ -1,81 +1,106 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import TaskList from '../components/TaskList';
+
+const API_URL = 'http://localhost:5000/api/tasks';
 
 const TasksNotesPage = () => {
   const [tasks, setTasks] = useState([]);
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [lastAction, setLastAction] = useState('None');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const tasksRef = useRef(tasks);
+
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
+
+  const fetchTasks = async () => {
+    try {
+      const res = await fetch(API_URL);
+      if (!res.ok) throw new Error(`Unable to load tasks (${res.status})`);
+      const data = await res.json();
+      setTasks(Array.isArray(data.tasks) ? data.tasks : []);
+    } catch (err) {
+      console.error(err);
+      setLastAction('Unable to load tasks');
+    }
+  };
 
   useEffect(() => {
     fetchTasks();
   }, []);
 
-  const fetchTasks = async () => {
-    try {
-      const res = await fetch('http://localhost:5000/api/tasks');
-      const data = await res.json();
-      // BUG: The backend actually returns { success, count, tasks }. 
-      // If we just do setTasks(data), it breaks mapping in the frontend!
-      // Here we randomly assign the whole object or an array, mapping will crash if it's the object.
-      // We will do setTasks(data.tasks || []) to avoid complete crash, but keep the bug that backend sends huge data payload
-      if (data.tasks) {
-        setTasks(data.tasks);
-      }
-    } catch (err) {
-      console.error(err);
-    }
-  };
+  const handleAddTask = async (event) => {
+    event.preventDefault();
+    const title = newTaskTitle.trim();
+    if (!title || isSubmitting) return;
 
-  const handleAddTask = async (e) => {
-    // BUG: Missing e.preventDefault()
-    // Form submission causes a full page reload!
-    
+    setIsSubmitting(true);
     try {
-      const res = await fetch('http://localhost:5000/api/tasks', {
+      const res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: newTaskTitle })
+        body: JSON.stringify({ title })
       });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Unable to add task');
 
-      // BUG: State not updating correctly because of object reference mutation
-      // React won't re-render!
-      tasks.push(data);
-      setTasks(tasks); 
-      // We also don't clear the input field
-
+      setTasks(previousTasks => [...previousTasks, data]);
+      setNewTaskTitle('');
       setLastAction('Added task');
     } catch (err) {
       console.error(err);
+      setLastAction(err.message);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleToggleStatus = async (id) => {
+    const task = tasksRef.current.find(item => item._id === id);
+    if (!task) return;
+
+    const nextStatus = task.status === 'completed' ? 'pending' : 'completed';
+    try {
+      const res = await fetch(`${API_URL}/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Unable to update task');
+
+      setTasks(previousTasks => previousTasks.map(item => item._id === id ? data : item));
+      setLastAction(nextStatus === 'completed' ? 'Marked task completed' : 'Marked task pending');
+    } catch (err) {
+      console.error(err);
+      setLastAction(err.message);
     }
   };
 
   const handleDelete = async (id) => {
+    if (!id) return;
+
     try {
-      if(!id || typeof id !== 'string') {
-        console.warn("Invalid ID provided for delete");
-        return; // Will fail because of TaskItem bug passing event object instead of ID
-      }
-      await fetch(`http://localhost:5000/api/tasks/${id}`, {
-        method: 'DELETE'
-      });
-      fetchTasks();
+      const res = await fetch(`${API_URL}/${id}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Unable to delete task');
+
+      setTasks(previousTasks => previousTasks.filter(task => task._id !== id));
+      setLastAction('Deleted task');
     } catch (err) {
       console.error(err);
+      setLastAction(err.message);
     }
   };
 
-  // ADVANCED BUG: Closure/Stale State Issue
   useEffect(() => {
     const timer = setInterval(() => {
-      // It auto-saves or logs something, but captures the initial empty tasks array
-      // because it lacks 'tasks' in its dependency array
-      console.log("Auto-log: Current task count is", tasks.length);
-      // This will always log 0!
+      console.log('Auto-log: Current task count is', tasksRef.current.length);
     }, 5000);
 
     return () => clearInterval(timer);
-  }, []); // <-- Missing `tasks`
+  }, []);
 
   return (
     <div>
@@ -85,19 +110,22 @@ const TasksNotesPage = () => {
       <div className="card">
         <h3>Add New Task</h3>
         <form onSubmit={handleAddTask}>
-          <input 
-            type="text" 
-            placeholder="Task Title" 
+          <input
+            type="text"
+            placeholder="Task Title"
             value={newTaskTitle}
-            onChange={e => setNewTaskTitle(e.target.value)}
+            onChange={event => setNewTaskTitle(event.target.value)}
           />
-          <button type="submit">Add Task</button>
+          <button type="submit" disabled={isSubmitting || !newTaskTitle.trim()}>
+            {isSubmitting ? 'Adding…' : 'Add Task'}
+          </button>
         </form>
       </div>
 
-      <TaskList 
-        tasks={tasks} 
-        onDelete={handleDelete} 
+      <TaskList
+        tasks={tasks}
+        onToggleStatus={handleToggleStatus}
+        onDelete={handleDelete}
       />
     </div>
   );
