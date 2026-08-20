@@ -1,29 +1,36 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
-const TaskStats = ({ refreshTrigger }) => {
+const TaskStats = ({ refreshTrigger = 0 }) => {
   const [stats, setStats] = useState({ total: 0, completed: 0, pending: 0 });
   const [loading, setLoading] = useState(true);
 
-  // BUG: useEffect dependency mistake causing extra re-renders
-  // By omitting the dependency array, this runs on EVERY render!
   useEffect(() => {
-    fetch('http://localhost:5000/api/tasks')
-      .then(res => res.json())
-      .then(data => {
-        // Assume data.tasks exists (backend sends success: true, count, tasks)
-        const tasks = data.tasks || [];
-        setStats({
-          total: tasks.length,
-          completed: tasks.filter(t => t.status === 'completed').length,
-          pending: tasks.filter(t => t.status === 'pending').length
-        });
-        setLoading(false);
-      })
-      .catch(err => {
-        console.error("Failed to fetch stats");
-        setLoading(false);
-      });
-  }); // <-- Missing array here causes infinite loop if parent rerenders or state changes
+    let isMounted = true;
+
+    const fetchStats = async () => {
+      try {
+        const res = await fetch('http://localhost:5000/api/tasks');
+        if (!res.ok) throw new Error(`Unable to load statistics (${res.status})`);
+        const data = await res.json();
+        const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+
+        if (isMounted) {
+          setStats({
+            total: tasks.length,
+            completed: tasks.filter(task => task.status === 'completed').length,
+            pending: tasks.filter(task => task.status === 'pending').length
+          });
+        }
+      } catch (err) {
+        console.error(err);
+      } finally {
+        if (isMounted) setLoading(false);
+      }
+    };
+
+    fetchStats();
+    return () => { isMounted = false; };
+  }, [refreshTrigger]);
 
   if (loading) return <div>Loading Stats...</div>;
 
