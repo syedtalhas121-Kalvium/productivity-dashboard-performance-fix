@@ -1,0 +1,6 @@
+node_modules/
+frontend/dist/
+backend/.env
+frontend/.env
+demo-assets/
+Productivity-Dashboard-demo.mp4
